@@ -6,8 +6,18 @@ import {
   createClient,
   scanPositions,
   type PositionInfo,
+  type VaultInfo,
 } from '../euler.js';
+import { evaultAbi } from '../abi.js';
 import { walletManager, type WalletState } from '../wallet.js';
+import {
+  createWallet,
+  createPublic,
+  getWalletBalance,
+  executeAction,
+  type ActionType,
+  type ActionContext,
+} from '../transactions.js';
 
 @customElement('euler-app')
 export class EulerApp extends LitElement {
@@ -162,6 +172,10 @@ export class EulerApp extends LitElement {
   @state() private isScanning = false;
   @state() private walletState: WalletState = { status: 'disconnected' };
   @state() private error: string | null = null;
+  @state() private activeAction: ActionContext | null = null;
+  @state() private modalStatus = '';
+  @state() private modalStatusType: 'pending' | 'success' | 'error' = 'pending';
+  @state() private modalProcessing = false;
 
   private unsubscribeWallet?: () => void;
 
@@ -255,6 +269,151 @@ export class EulerApp extends LitElement {
     this.startScan();
   }
 
+  private async handlePositionAction(e: CustomEvent) {
+    const { action, vault, subAccountAddress, position } = e.detail as {
+      action: ActionType;
+      vault: VaultInfo;
+      subAccountAddress: Address;
+      position: PositionInfo;
+    };
+
+    const provider = walletManager.getProvider();
+    if (!provider || !this.userAddress) return;
+
+    const client = createPublic(provider);
+    let maxAmount = 0n;
+
+    if (action === 'withdraw') {
+      const col = position.collateralBalances.find(
+        (c) => c.vault.address === vault.address
+      );
+      maxAmount = col?.assets ?? 0n;
+    } else if (action === 'repay') {
+      maxAmount = position.debt?.amount ?? 0n;
+    } else if (action === 'deposit') {
+      try {
+        maxAmount = await getWalletBalance(client, vault.assetAddress, this.userAddress);
+      } catch (err) {
+        console.error('Failed to fetch wallet balance:', err);
+      }
+    } else if (action === 'borrow') {
+      if (
+        position.debt &&
+        position.debt.amount > 0n &&
+        position.liquidity &&
+        position.liquidity.collateralValue > position.liquidity.liabilityValue
+      ) {
+        const excess = position.liquidity.collateralValue - position.liquidity.liabilityValue;
+        maxAmount = position.debt.amount * excess / position.liquidity.liabilityValue;
+      }
+    }
+
+    // Health preview data
+    let collateralWeightedValue: bigint | undefined;
+    let collateralAssets: bigint | undefined;
+
+    if (action === 'deposit' || action === 'withdraw') {
+      // Get per-collateral weighted value from accountLiquidityFull
+      if (position.controllers.length > 0) {
+        try {
+          const result = (await client.readContract({
+            address: position.controllers[0],
+            abi: evaultAbi,
+            functionName: 'accountLiquidityFull',
+            args: [subAccountAddress, false],
+          })) as [Address[], bigint[], bigint];
+
+          const [collaterals, collateralValues] = result;
+          const idx = (collaterals as Address[]).findIndex(
+            (addr) => addr.toLowerCase() === vault.address.toLowerCase()
+          );
+          if (idx >= 0) {
+            collateralWeightedValue = (collateralValues as bigint[])[idx];
+          }
+        } catch (err) {
+          console.error('Failed to fetch accountLiquidityFull:', err);
+        }
+      }
+
+      const col = position.collateralBalances.find(
+        (c) => c.vault.address === vault.address
+      );
+      collateralAssets = col?.assets;
+    }
+
+    const activeCollaterals = position.collateralBalances.filter((c) => c.assets > 0n);
+    const primaryCollateral = activeCollaterals[0];
+
+    this.activeAction = {
+      action,
+      vaultAddress: vault.address,
+      assetAddress: vault.assetAddress,
+      assetSymbol: vault.assetSymbol,
+      assetDecimals: vault.assetDecimals,
+      subAccountAddress,
+      maxAmount,
+      collateralValue: position.liquidity?.collateralValue,
+      liabilityValue: position.liquidity?.liabilityValue,
+      debtAmount: position.debt?.amount,
+      debtDecimals: position.debt?.vault.assetDecimals,
+      collateralAssets,
+      collateralWeightedValue,
+      currentHealthScore: position.liquidity?.healthScore,
+      borrowLTV: primaryCollateral?.borrowLTV,
+      liquidationLTV: primaryCollateral?.liquidationLTV,
+    };
+    this.modalStatus = '';
+    this.modalStatusType = 'pending';
+    this.modalProcessing = false;
+  }
+
+  private async handleActionSubmit(e: CustomEvent) {
+    if (!this.activeAction || !this.userAddress) return;
+
+    const provider = walletManager.getProvider();
+    if (!provider) return;
+
+    const { amount } = e.detail as { amount: bigint };
+
+    this.modalProcessing = true;
+    this.modalStatus = 'Preparing...';
+    this.modalStatusType = 'pending';
+
+    try {
+      const wallet = createWallet(provider);
+      const client = createPublic(provider);
+
+      await executeAction(
+        wallet,
+        client,
+        this.activeAction,
+        amount,
+        this.userAddress,
+        (status) => {
+          this.modalStatus = status;
+        }
+      );
+
+      this.modalStatus = 'Success!';
+      this.modalStatusType = 'success';
+      this.modalProcessing = false;
+
+      setTimeout(() => {
+        this.activeAction = null;
+        this.startScan();
+      }, 1500);
+    } catch (err) {
+      console.error('Transaction failed:', err);
+      this.modalStatus = err instanceof Error ? err.message : String(err);
+      this.modalStatusType = 'error';
+      this.modalProcessing = false;
+    }
+  }
+
+  private handleActionClose() {
+    this.activeAction = null;
+  }
+
   render() {
     return html`
       <header>
@@ -310,7 +469,10 @@ export class EulerApp extends LitElement {
                     </div>
                     <div class="positions">
                       ${this.positions.map(
-                        (pos) => html`<position-card .position=${pos}></position-card>`
+                        (pos) => html`<position-card
+                          .position=${pos}
+                          @position-action=${this.handlePositionAction}
+                        ></position-card>`
                       )}
                     </div>
                   `
@@ -323,6 +485,31 @@ export class EulerApp extends LitElement {
               <p>Connect your wallet to view your Euler V2 positions</p>
             </div>
           `}
+
+      ${this.activeAction
+        ? html`
+            <action-modal
+              .action=${this.activeAction.action}
+              .assetSymbol=${this.activeAction.assetSymbol}
+              .assetDecimals=${this.activeAction.assetDecimals}
+              .maxAmount=${this.activeAction.maxAmount}
+              .collateralValue=${this.activeAction.collateralValue}
+              .liabilityValue=${this.activeAction.liabilityValue}
+              .debtAmount=${this.activeAction.debtAmount}
+              .debtDecimals=${this.activeAction.debtDecimals}
+              .collateralAssets=${this.activeAction.collateralAssets}
+              .collateralWeightedValue=${this.activeAction.collateralWeightedValue}
+              .currentHealthScore=${this.activeAction.currentHealthScore}
+              .borrowLTV=${this.activeAction.borrowLTV}
+              .liquidationLTV=${this.activeAction.liquidationLTV}
+              .statusMessage=${this.modalStatus}
+              .statusType=${this.modalStatusType}
+              .processing=${this.modalProcessing}
+              @action-submit=${this.handleActionSubmit}
+              @action-close=${this.handleActionClose}
+            ></action-modal>
+          `
+        : ''}
     `;
   }
 }

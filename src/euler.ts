@@ -3,7 +3,7 @@ import { evcAbi, evaultAbi, erc20Abi } from './abi.js';
 
 // Configuration
 // CLI-only: Set your RPC URL here or via environment variable
-export const RPC_URL = process.env.RPC_URL || 'https://your-rpc-endpoint.example.com/';
+export const RPC_URL = (typeof process == "undefined" ? {} : process.env).RPC_URL || 'https://your-rpc-endpoint.example.com/';
 export const EVC_ADDRESS = '0x7a9324E8f270413fa2E458f5831226d99C7477CD' as Address;
 
 // Constants for APY calculation
@@ -82,9 +82,9 @@ async function withRetry<T>(
       const isRateLimit =
         error instanceof Error &&
         (error.message.includes('rate') ||
-         error.message.includes('429') ||
-         error.message.includes('too many') ||
-         error.message.includes('limit'));
+          error.message.includes('429') ||
+          error.message.includes('too many') ||
+          error.message.includes('limit'));
 
       if (!isRateLimit && attempt === 0) {
         // Non-rate-limit error on first try, throw immediately

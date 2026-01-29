@@ -1,7 +1,8 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { formatUnits } from 'viem';
-import type { PositionInfo } from '../euler.js';
+import type { PositionInfo, VaultInfo } from '../euler.js';
+import type { ActionType } from '../transactions.js';
 
 @customElement('position-card')
 export class PositionCard extends LitElement {
@@ -147,6 +148,29 @@ export class PositionCard extends LitElement {
       color: var(--text-muted, #6e7681);
       word-break: break-all;
     }
+
+    .action-buttons {
+      display: flex;
+      gap: 0.375rem;
+      margin-top: 0.375rem;
+    }
+
+    .action-btn {
+      padding: 0.25rem 0.5rem;
+      font-size: 0.7rem;
+      font-weight: 600;
+      border-radius: 4px;
+      border: 1px solid var(--border-color, #30363d);
+      background: var(--bg-tertiary, #21262d);
+      color: var(--text-primary, #f0f6fc);
+      cursor: pointer;
+      transition: border-color 0.15s ease;
+    }
+
+    .action-btn:hover {
+      border-color: var(--accent-blue, #58a6ff);
+      color: var(--accent-blue, #58a6ff);
+    }
   `;
 
   @property({ type: Object }) position: PositionInfo | null = null;
@@ -160,6 +184,22 @@ export class PositionCard extends LitElement {
 
   private formatPercent(value: number): string {
     return `${(value * 100).toFixed(2)}%`;
+  }
+
+  private emitAction(action: ActionType, vault: VaultInfo) {
+    if (!this.position) return;
+    this.dispatchEvent(
+      new CustomEvent('position-action', {
+        detail: {
+          action,
+          vault,
+          subAccountAddress: this.position.subAccountAddress,
+          position: this.position,
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   render() {
@@ -206,6 +246,10 @@ export class PositionCard extends LitElement {
                         <span class="item-value">${(col.borrowLTV / 100).toFixed(0)}%</span>
                       </div>`
                     : ''}
+                  <div class="action-buttons">
+                    <button class="action-btn" @click=${() => this.emitAction('deposit', col.vault)}>Deposit</button>
+                    <button class="action-btn" @click=${() => this.emitAction('withdraw', col.vault)}>Withdraw</button>
+                  </div>
                 `
               )}
         </div>
@@ -225,6 +269,10 @@ export class PositionCard extends LitElement {
                       ? html`@ ${this.formatPercent(pos.debt.borrowAPY)}`
                       : ''}
                   </span>
+                </div>
+                <div class="action-buttons">
+                  <button class="action-btn" @click=${() => this.emitAction('borrow', pos.debt!.vault)}>Borrow</button>
+                  <button class="action-btn" @click=${() => this.emitAction('repay', pos.debt!.vault)}>Repay</button>
                 </div>
               `}
         </div>
